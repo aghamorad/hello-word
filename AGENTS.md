@@ -4,7 +4,9 @@ Native AppKit editor. Preserve the ten actual rooms, the author's document text 
 
 ## Commands
 - `python3 Scripts/check-harness.py` — offline drift and resource identity checks.
-- `bash Tests/UpdatesQA/run.sh` — offline release-notice policy.
+- `bash Tests/UpdatesQA/run.sh` — offline release notice and event routing.
+- `bash Tests/EditorQA/run.sh` — isolated synthetic document/editor and local hash-pinned helper regression suite.
+- `bash Tests/RenderQA/run.sh` — silent native lifecycle and offscreen room render probe.
 - `swiftc -typecheck -warnings-as-errors -target arm64-apple-macos13.0 Sources/HelloWord/*.swift` — native source check.
 - `zsh Scripts/build-app.sh arm64 --out-dir /absolute/fresh/output` — private package from committed exact inputs. Never replace prior or installed app.
 
