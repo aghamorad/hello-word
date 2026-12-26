@@ -3,13 +3,42 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    // Finder may send an open event before didFinishLaunching. Prepare the same
+    // window in either order rather than replacing an already opened document.
+    @MainActor private func preparedController() -> MainWindowController {
+        if let controller = mainWindowController { return controller }
         let controller = MainWindowController()
         mainWindowController = controller
         buildMainMenu(target: controller.editorController)
+        return controller
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let controller = preparedController()
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        // This is a one-document writing room. Don't replace the first of a
+        // batch with the second or falsely acknowledge an unsupported item.
+        guard filenames.count == 1, let path = filenames.first, (path as NSString).isAbsolutePath,
+              ["txt", "md", "rtf"].contains((path as NSString).pathExtension.lowercased()) else {
+            sender.reply(toOpenOrPrint: .failure); return
+        }
+        let controller = preparedController()
+        if controller.editorController.openDocument(at: URL(fileURLWithPath: path)) {
+            controller.showWindow(nil)
+            sender.reply(toOpenOrPrint: .success)
+        } else {
+            sender.reply(toOpenOrPrint: .failure)
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let editor = mainWindowController?.editorController else { return .terminateNow }
+        return editor.confirmTermination() ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
