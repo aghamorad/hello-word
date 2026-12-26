@@ -40,6 +40,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     private var editRevision = UUID()
     private var autosaveRunning = false
     private let wordCounter = EditorWordCount()
+    private static let importedStyle = NSAttributedString.Key("HelloWordImportedStyle")
     private static let manualDirection = NSAttributedString.Key("HelloWordManualDirection")
     private var isDirty = false
     private var autosaveWork: DispatchWorkItem?
@@ -667,6 +668,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         if restyleText, let storage = textView.textStorage, storage.length > 0 {
             let range = NSRange(location: 0, length: storage.length)
             storage.removeAttribute(.shadow, range: range)
+            storage.removeAttribute(Self.importedStyle, range: range)
             storage.addAttributes(attributes, range: range)
         }
         if restyleText { applyLanguageStylingToDocument() }
@@ -840,6 +842,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
               paragraphRange.location != NSNotFound,
               NSMaxRange(paragraphRange) <= storage.length,
               paragraphRange.length > 0 else { return }
+
+        // A text edit must not implicitly replace authored RTF alignment, line
+        // spacing, font weight, or explicit writing direction with the room's.
+        if storage.attribute(Self.importedStyle, at: paragraphRange.location, effectiveRange: nil) != nil { return }
 
         let paragraphText = (storage.string as NSString).substring(with: paragraphRange)
         let explicit =
@@ -1579,7 +1585,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         _ = view  // initialize the editor before an early Finder-open replaces its storage
         guard url.isFileURL else { return false }
         do {
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let (file, data) = try EditorDocumentIO.open(url: url)
             let rich = url.pathExtension.lowercased() == "rtf"
             let imported: NSAttributedString
             if rich {
@@ -1592,12 +1598,20 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
                 }
                 imported = NSAttributedString(string: plain)
             }
+            let wasDirty = isDirty
             guard confirmProceedPastUnsavedChanges() else { return false }
-            let file = try EditorDocumentIO(url: url, openedBytes: data)
+            // Choosing Save when Finder reopens the current file must not
+            // replace the freshly saved text with our pre-dialog snapshot.
+            if wasDirty && !isDirty && currentURL == url { return true }
             resetDocumentWork(); suppressChangeTracking = true
             textView.textStorage?.setAttributedString(imported)
             // Preserve authored typography, paragraph direction and links in an RTF.
-            if !rich { applyTheme(currentTheme.id, restyleText: true) }
+            if rich {
+                textView.textStorage?.addAttribute(Self.importedStyle, value: true,
+                    range: NSRange(location: 0, length: imported.length))
+            } else {
+                applyTheme(currentTheme.id, restyleText: true)
+            }
             suppressChangeTracking = false; currentURL = url; documentFile = file; isDirty = false
             updateWordCount(); updateWindowTitle(); view.window?.makeFirstResponder(textView); return true
         } catch { presentError(title: "Couldn’t open that document", error: error); return false }

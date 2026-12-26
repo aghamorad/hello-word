@@ -56,6 +56,11 @@ import Darwin
         check(
             (store.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.alignment
                 == .center, "imported centered paragraph not restyled")
+        c.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        c.probeLanguage()
+        check(
+            (store.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.alignment
+                == .center, "automatic edit styling respects authored RTF indentation and alignment")
         try await Task.sleep(nanoseconds: 1_400_000_000)
         check(
             try Data(contentsOf: b) == sourceRich, "previous document autosave cannot rewrite newly opened RTF")
@@ -144,6 +149,20 @@ import Darwin
         check(
             refused && (try? String(contentsOf: storeURL, encoding: .utf8)) == "late arrival",
             "late new destination retained")
+        let identityURL = root.appendingPathComponent("identity.txt")
+        try Data("same".utf8).write(to: identityURL)
+        let (oldFile, _) = try EditorDocumentIO.open(url: identityURL)
+        try Data("same".utf8).write(to: identityURL, options: .atomic)
+        var refusedIdentity = false
+        do { try oldFile.write(Data("wrong file".utf8)) } catch { refusedIdentity = true }
+        check(
+            refusedIdentity && (try? String(contentsOf: identityURL, encoding: .utf8)) == "same",
+            "same-content inode replacement cannot receive obsolete autosave")
+        let symlink = root.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: identityURL)
+        var refusedLink = false
+        do { _ = try EditorDocumentIO.open(url: symlink) } catch { refusedLink = true }
+        check(refusedLink, "reject a symlink rather than following an unexpected document")
         answer = .alertSecondButtonReturn
         check(!c.confirmTermination() && c.probeDirty, "cancel quit retains dirty writing")
         answer = .alertThirdButtonReturn
@@ -161,6 +180,13 @@ import Darwin
         check(
             !c.probeDirty && (try? String(contentsOf: d, encoding: .utf8)) == "newest 🪴",
             "latest burst autosaves exact bytes and clears dirty on success")
+        c.textView.string = "new same-file edit"
+        c.probeDirtyNow()
+        answer = .alertFirstButtonReturn
+        check(
+            c.openDocument(at: d) && c.textView.string == "new same-file edit"
+                && (try? String(contentsOf: d, encoding: .utf8)) == "new same-file edit",
+            "Finder reopen with Save cannot restore stale pre-dialog bytes")
         check(c.openDocument(at: b), "reopen source RTF")
         let richCopy = root.appendingPathComponent("roundtrip.rtf")
         check(c.probeSave(richCopy), "save rich copy")

@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// One file identity per editor session. Serialize autosave and explicit saves;
@@ -13,17 +14,39 @@ final class EditorDocumentIO {
     private let queue = DispatchQueue(label: "HelloWord.DocumentIO", qos: .userInitiated)
     private let lock = NSLock()
     private var valid = true
-    init(url: URL, openedBytes: Data? = nil) throws {
+    init(url: URL) throws {
         self.url = url
-        if let bytes = openedBytes {
-            let actual = try Self.observed(url)
-            guard case .existing(let digest, _) = actual, digest == Self.hash(bytes) else {
-                throw Self.conflict()
-            }
-            version = actual
-        } else {
-            version = try Self.observed(url)
-        }
+        version = try Self.observed(url)
+    }
+
+    private init(url: URL, version: Version) {
+        self.url = url
+        self.version = version
+    }
+
+    static func open(url: URL) throws -> (EditorDocumentIO, Data) {
+        let handle = try regularFile(at: url)
+        defer { try? handle.close() }
+        let bytes = try handle.readToEnd() ?? Data()
+        let version = try identity(of: handle, digest: hash(bytes))
+        return (EditorDocumentIO(url: url, version: version), bytes)
+    }
+
+    // Open once and capture the identity of the descriptor actually read. A
+    // path lookup before a second pathname read can identify the wrong inode.
+    private static func regularFile(at url: URL) throws -> FileHandle {
+        let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw conflict() }
+        return handle
+    }
+
+    private static func identity(of handle: FileHandle, digest: Data) throws -> Version {
+        var st = stat()
+        guard fstat(handle.fileDescriptor, &st) == 0 else { throw conflict() }
+        return .existing(digest, UInt64(st.st_ino))
     }
     private static func hash(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
     private static func conflict() -> NSError {
@@ -36,14 +59,18 @@ final class EditorDocumentIO {
     }
     private static func observed(_ url: URL) throws -> Version {
         do {
-            let a = try FileManager.default.attributesOfItem(atPath: url.path)
-            guard a[.type] as? FileAttributeType == .typeRegular, let id = a[.systemFileNumber] as? NSNumber
-            else { throw conflict() }
-            return .existing(hash(try Data(contentsOf: url)), id.uint64Value)
-        } catch let e as NSError
-            where e.domain == NSCocoaErrorDomain
-            && (e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError)
-        { return .absent }
+            let handle = try regularFile(at: url)
+            defer { try? handle.close() }
+            // Checking an external edit does not need another full-document
+            // allocation. Digest fixed-size chunks on the serialized file queue.
+            var digest = SHA256()
+            while let chunk = try handle.read(upToCount: 128 * 1024), !chunk.isEmpty {
+                digest.update(data: chunk)
+            }
+            return try identity(of: handle, digest: Data(digest.finalize()))
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .absent
+        }
     }
     func invalidate() {
         lock.lock()
@@ -60,6 +87,10 @@ final class EditorDocumentIO {
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &e) { target in
             result = Result {
                 guard try Self.observed(target) == version else { throw Self.conflict() }
+                lock.lock()
+                let stillCurrent = valid
+                lock.unlock()
+                guard stillCurrent else { throw CocoaError(.userCancelled) }
                 if version == .absent {
                     try bytes.write(to: target, options: .withoutOverwriting)
                 } else {
