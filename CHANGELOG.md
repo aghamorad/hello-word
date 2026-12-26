@@ -1,5 +1,10 @@
 # Changelog
 
+## Private corrective QA — 27 December 2026
+
+- Native synthetic document, lifecycle and resource ownership acceptance; previous public 0.5 build intentionally unchanged.
+- Exact-source private packaging and validated advisory update notices; no implicit install or public release.
+
 ## Private test refinement
 
 - Rebuilt Midnight Library as a luminous, inhabitable circular reading room and retuned its typography and controls for the pale honey background.

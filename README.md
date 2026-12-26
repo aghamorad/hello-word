@@ -180,19 +180,24 @@ For anyone else who is not a coder—and, honestly, for me when I return to this
 
 ## Building it yourself
 
-You need a Mac, Xcode Command Line Tools and macOS 13 or later.
+You need a Mac, Xcode Command Line Tools and macOS 13 or later. Commit the
+reviewed product sources before packaging, then choose a fresh private output.
+The build refuses an existing candidate and never changes installed apps.
 
 ```bash
-./Scripts/build-app.sh arm64
+./Scripts/build-app.sh arm64 --out-dir /tmp/hello-word-private-build
 ```
 
-The finished application appears at:
+The finished application appears at `/tmp/hello-word-private-build/Hello, Word.app`.
+The build uses Apple's installed frameworks and the verified Harper archive already
+included in Resources; it does not fetch private dependencies or require credentials.
+It stamps the exact reviewed source commit and tree, stages the bundle, verifies
+its ad-hoc signature and publishes it without replacing an earlier candidate.
+No existing music, typing recordings or room art is regenerated.
 
-```text
-dist/arm64/Hello, Word.app
-```
-
-The build uses only Apple's installed frameworks and the verified Harper archive already included in `Resources/Harper`; it does not fetch private dependencies or require credentials.
+The private QA source is not an update to the earlier public download. The
+existing “check for updates” feature only gives a release notice, never installs
+a new application. It must not be interpreted as signed update/rollback support.
 
 ## What remains unfinished
 
