@@ -1,0 +1,12 @@
+extension MainViewController {
+    func probeCorrection(_ corrections:[HarperCorrection],_ text:String) {applyHarper(corrections,to:text,documentRange:NSRange(location:0,length:(text as NSString).length))}
+    var probeURL:URL? {currentURL}
+    var probeDirty:Bool {isDirty}
+    var probeRequest:UUID {harperRequestID}
+    var probeCount:String {countLabel.stringValue}
+    func probeSetMode(_ mode:CorrectionMode){correctionEngine.mode=mode;scheduleHarperCheck()}
+    func probeCountNow(){updateWordCount()}
+    func probeSave(_ url:URL)->Bool {save(to:url)}
+    func probeDirtyNow(){markDocumentChanged()}
+    func probeLanguage() {applyLanguageStylingAroundCursor()}
+}

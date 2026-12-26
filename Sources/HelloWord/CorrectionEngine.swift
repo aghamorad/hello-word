@@ -68,7 +68,8 @@ final class LocalCorrectionEngine {
                 language: nil,
                 inSpellDocumentWithTag: 0
               )?.first,
-              editDistance(lower, guess.lowercased()) <= 1 else {
+            Self.isWithinOneEdit(lower, guess.lowercased())
+        else {
             return nil
         }
         return matchCase(of: word, replacement: guess)
@@ -82,21 +83,18 @@ final class LocalCorrectionEngine {
         return replacement
     }
 
-    private func editDistance(_ lhs: String, _ rhs: String) -> Int {
-        let a = Array(lhs)
-        let b = Array(rhs)
-        var previous = Array(0...b.count)
-        for (i, left) in a.enumerated() {
-            var current = [i + 1] + Array(repeating: 0, count: b.count)
-            for (j, right) in b.enumerated() {
-                current[j + 1] = min(
-                    current[j] + 1,
-                    previous[j + 1] + 1,
-                    previous[j] + (left == right ? 0 : 1)
-                )
-            }
-            previous = current
+    // Only the threshold of one edit is used. Do not construct a quadratic
+    // Levenshtein grid for long pasted tokens.
+    static func isWithinOneEdit(_ lhs: String, _ rhs: String) -> Bool {
+        let n = lhs.count, m = rhs.count
+        guard abs(n - m) <= 1 else { return false }
+        var a = lhs.startIndex, b = rhs.startIndex, used = false
+        while a < lhs.endIndex && b < rhs.endIndex {
+            if lhs[a] == rhs[b] { lhs.formIndex(after: &a); rhs.formIndex(after: &b); continue }
+            if used { return false }; used = true
+            if n >= m { lhs.formIndex(after: &a) }
+            if m >= n { rhs.formIndex(after: &b) }
         }
-        return previous[b.count]
+        return !used || (a == lhs.endIndex && b == rhs.endIndex)
     }
 }
