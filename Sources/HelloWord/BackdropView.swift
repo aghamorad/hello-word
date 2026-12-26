@@ -20,6 +20,8 @@ enum EraCommand {
 final class BackdropView: NSView {
     var theme: WritingTheme = .theme(.calm) {
         didSet {
+            guard theme.id != oldValue.id else { return }
+            resolveWorldArt()
             updateGlassLayers()
             if let window { window.invalidateCursorRects(for: self) }
             needsDisplay = true
@@ -31,6 +33,7 @@ final class BackdropView: NSView {
     var liquidGlassAmount: CGFloat = 1.0 {
         didSet {
             liquidGlassAmount = max(0, min(1, liquidGlassAmount))
+            guard oldValue != liquidGlassAmount else { return }
             updateGlassLayers()
             needsDisplay = true
         }
@@ -43,23 +46,42 @@ final class BackdropView: NSView {
     private let glassEffect = NSVisualEffectView()
     private let glassTint = NSView()
     private let glassReflection = LiquidGlassReflectionView()
-    private var worldArtCache: [String: NSImage] = [:]
+    // Resolve only the current world's immutable bundled artwork on activation,
+    // including missing/corrupt art. draw(_:) never reopens a resource.
+    private var activeArt: (name: String, image: NSImage?)?
+    private let artQueue: OperationQueue = {
+        let q = OperationQueue(); q.name = "HelloWord bundled world art"
+        q.maxConcurrentOperationCount = 1; q.qualityOfService = .userInitiated
+        return q
+    }()
+    private var artRevision: UInt64 = 0
+    private(set) var isWorldArtReady = true
+    private let loadArt: (String) -> NSImage?
     private var tracking: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
 
     override init(frame frameRect: NSRect) {
+        loadArt = Self.bundledArt
         super.init(frame: frameRect)
         configureGlassLayers()
     }
 
+    init(frame: NSRect, artLoader: @escaping (String) -> NSImage?) {
+        loadArt = artLoader
+        super.init(frame: frame)
+        configureGlassLayers()
+    }
+
     required init?(coder: NSCoder) {
+        loadArt = Self.bundledArt
         super.init(coder: coder)
         configureGlassLayers()
     }
 
     private func configureGlassLayers() {
+        resolveWorldArt()
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -133,7 +155,10 @@ final class BackdropView: NSView {
             onDoubleClick?()
             return
         }
-        super.mouseDown(with: event)
+        // Preserve dragging on unused backdrop without declaring every native
+        // text/control descendant part of a movable background.
+        if let window, event.type == .leftMouseDown { window.performDrag(with: event) }
+        else { super.mouseDown(with: event) }
     }
 
     override func resetCursorRects() {
@@ -721,23 +746,46 @@ final class BackdropView: NSView {
 
     // MARK: - Drawing helpers
 
+    private nonisolated static func bundledArt(_ name: String) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "World Art"),
+              let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return nil }
+        return image
+    }
+
+    private func resolveWorldArt() {
+        artRevision &+= 1
+        let revision = artRevision
+        artQueue.cancelAllOperations()
+        activeArt = nil
+        isWorldArtReady = true
+        let name: String
+        switch theme.id {
+        case .calm: name = "Still"
+        case .typewriter: name = "Typewriter"
+        case .library: name = "Midnight Library"
+        case .hell: name = "Hell"
+        default: activeArt = nil; return
+        }
+        isWorldArtReady = false
+        let job = BlockOperation()
+        let loader = loadArt
+        job.addExecutionBlock { [weak self, weak job] in
+            guard job?.isCancelled == false else { return }
+            let image = autoreleasepool { loader(name) }
+            guard job?.isCancelled == false else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.artRevision == revision else { return }
+                self.activeArt = (name, image)
+                self.isWorldArtReady = true
+                self.needsDisplay = true
+            }
+        }
+        artQueue.addOperation(job)
+    }
+
     @discardableResult
     private func drawWorldArt(named name: String) -> Bool {
-        let image: NSImage
-        if let cached = worldArtCache[name] {
-            image = cached
-        } else {
-            guard let resourcesURL = Bundle.main.resourceURL else { return false }
-            let url = resourcesURL
-                .appendingPathComponent("World Art", isDirectory: true)
-                .appendingPathComponent(name)
-                .appendingPathExtension("png")
-            guard FileManager.default.fileExists(atPath: url.path),
-                  let loaded = NSImage(contentsOf: url), loaded.size.width > 0, loaded.size.height > 0 else { return false }
-            worldArtCache[name] = loaded
-            image = loaded
-        }
-
+        guard activeArt?.name == name, let image = activeArt?.image else { return false }
         let sourceAspect = image.size.width / image.size.height
         let targetAspect = max(0.01, bounds.width / max(1, bounds.height))
         var source = NSRect(origin: .zero, size: image.size)
@@ -833,7 +881,7 @@ final class BackdropView: NSView {
 /// curved, reflective glass without replacing the real desktop with a fake image.
 private final class LiquidGlassReflectionView: NSView {
     var amount: CGFloat = 1.0 {
-        didSet { needsDisplay = true }
+        didSet { if amount != oldValue { needsDisplay = true } }
     }
 
     override var isOpaque: Bool { false }

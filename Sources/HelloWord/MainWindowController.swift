@@ -18,7 +18,6 @@ final class MainWindowController: NSWindowController {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 700, height: 520)
         window.collectionBehavior = [.fullScreenPrimary]
         window.setFrameAutosaveName("HelloWordMainWindow")

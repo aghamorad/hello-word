@@ -1,0 +1,7 @@
+# Quiet renderer/audio acceptance
+
+`bash Tests/RenderQA/run.sh` runs the real AppKit model/view and bundled art in an offscreen prohibited-activation host, with a no-op key sound sink, fake players and disposable HOME. It neither reads user tracks nor plays audio. The tests cover latest-world completion, failed track start, negative art results, per-key variants, scoped folder creation, sorted file identity, and immutable visual content. The probe emits ten 720×540 pixel digests, init and simulated input costs, task_vm_info physical settled/peak and getrusage CPU over five idle seconds. It deliberately omits the production window/delegate, live sound output, glass compositor and update network.
+
+For a matched local baseline, point `python3 Tests/RenderQA/run-probe.py /absolute/path/to/9e4c16d-checkout` at the named source tree. It replaces only the old user-library path and sound.play() call in disposable baseline copies; candidate uses injected silent output. Set HW_QA_RUNS=3 to repeat fresh processes, and compare the ten pixel digests independently of timing noise. `python3 Tests/RenderQA/library-bench.py /absolute/path/to/checkout` creates 2,000 one-byte placeholder files, never uses real audio, and distinguishes UI submission latency from total selection time, true play result and redundant starts. Test doubles/synthetic inputs do not establish hardware playback, accessibility, actual full-app physical usage or no possible leak.
+
+Do not run an installed copy or change real audio settings for these probes.

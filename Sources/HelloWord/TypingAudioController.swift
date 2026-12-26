@@ -1,41 +1,57 @@
 import AppKit
 
 final class TypingAudioController {
-    var isEnabled = true
+    var isEnabled = true {
+        didSet {
+            if oldValue && !isEnabled {
+                for pool in sounds.values { for sound in pool where sound.isPlaying { sound.stop() } }
+                resetPools()
+            }
+        }
+    }
     var volume: Float = 0.30
-    var profile: TypingProfile = .soft
+    var profile: TypingProfile = .soft {
+        didSet { if profile != oldValue { resetPools() } }
+    }
 
-    private var sounds: [TypingProfile: [TypingKey: [NSSound]]] = [:]
-    private var poolIndexes: [String: Int] = [:]
+    // Only the active world's keys occupy memory; preserve its five round-robin
+    // variants without parsing or synthesizing any other world's unused sounds.
+    private var sounds: [TypingKey: [NSSound]] = [:]
+    private var poolIndexes: [TypingKey: Int] = [:]
+    private var checkedTypewriterRecordings = false
+    private let output: (NSSound) -> Void
 
-    init() {
-        buildSoundPools()
+    init(output: @escaping (NSSound) -> Void = { sound in _ = sound.play() }) {
+        self.output = output
     }
 
     func play(_ key: TypingKey) {
-        guard isEnabled, let pool = sounds[profile]?[key], !pool.isEmpty else { return }
-        let indexKey = "\(profile.rawValue)-\(String(describing: key))"
-        let next = (poolIndexes[indexKey, default: -1] + 1) % pool.count
-        poolIndexes[indexKey] = next
+        guard isEnabled else { return }
+        if profile == .typewriter, !checkedTypewriterRecordings {
+            checkedTypewriterRecordings = true
+            if let recorded = recordedTypewriterPools() { sounds = recorded }
+        }
+        let pool: [NSSound]
+        if let ready = sounds[key] {
+            pool = ready
+        } else {
+            pool = (0..<5).compactMap { variant in
+                NSSound(data: synthesize(profile: profile, key: key, variant: variant))
+            }
+            sounds[key] = pool
+        }
+        guard !pool.isEmpty else { return }
+        let next = (poolIndexes[key, default: -1] + 1) % pool.count
+        poolIndexes[key] = next
         let sound = pool[next]
         sound.volume = volume
-        sound.play()
+        output(sound)
     }
 
-    private func buildSoundPools() {
-        for profile in TypingProfile.allCases {
-            if profile == .typewriter, let recorded = recordedTypewriterPools() {
-                sounds[profile] = recorded
-                continue
-            }
-            var byKey: [TypingKey: [NSSound]] = [:]
-            for key in [TypingKey.character, .space, .returnKey, .delete] {
-                byKey[key] = (0..<5).compactMap { variant in
-                    NSSound(data: synthesize(profile: profile, key: key, variant: variant))
-                }
-            }
-            sounds[profile] = byKey
-        }
+    private func resetPools() {
+        sounds.removeAll()
+        poolIndexes.removeAll()
+        checkedTypewriterRecordings = false
     }
 
     private func recordedTypewriterPools() -> [TypingKey: [NSSound]]? {

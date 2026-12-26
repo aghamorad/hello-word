@@ -1100,23 +1100,21 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     }
 
     @objc func toggleMusic(_ sender: Any?) {
-        musicLibrary.isEnabled.toggle()
-        syncButtonStates()
-        let message: String
-        if !musicLibrary.isEnabled {
-            message = "Music off"
-        } else if let track = musicLibrary.currentTrackName {
-            message = "Playing \(track)"
-        } else {
-            message = "No music here yet — use the folder button"
+        let enabling = !musicLibrary.isEnabled
+        musicLibrary.onPlaybackResult = { [weak self] track in
+            self?.showTransientStatus(track.map { "Playing \($0)" } ?? "No playable music here — check this world’s folder")
         }
-        showTransientStatus(message)
+        musicLibrary.isEnabled = enabling
+        syncButtonStates()
+        showTransientStatus(enabling ? "Loading local music…" : "Music off")
         view.window?.makeFirstResponder(textView)
     }
 
     @objc func openMusicFolder(_ sender: Any?) {
-        musicLibrary.openCurrentThemeFolder()
-        showTransientStatus("Opened \(currentTheme.name) music folder")
+        let name = currentTheme.name
+        musicLibrary.openCurrentThemeFolder { [weak self] opened in
+            self?.showTransientStatus(opened ? "Opened \(name) music folder" : "Could not open \(name) music folder")
+        }
     }
 
     @objc func showFontPanel(_ sender: Any?) {
