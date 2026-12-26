@@ -21,6 +21,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check(proc.returncode!=0,"refuses unsupported architecture")
     proc=subprocess.run(["zsh",src/"Scripts/build-app.sh","arm64","--out-dir","relative"],capture_output=True)
     check(proc.returncode!=0,"refuses ambiguous relative destination")
+# Synthetic minimum repository, containing only marker bytes. No external
+# content, credentials, actual music or program is generated or executed here.
+with tempfile.TemporaryDirectory() as tmp:
+    repo=Path(tmp).resolve()/"fixture";repo.mkdir()
+    run("git","init","-q",repo);run("git","-C",repo,"config","user.name","QA")
+    run("git","-C",repo,"config","user.email","qa@invalid.example")
+    for rel in ["Sources/HelloWord/main.swift","Resources/Info.plist","Resources/AppIcon.icns","Resources/Harper/LICENSE.txt","Resources/Typing Sounds/TYPEWRITER_LICENSE.txt","Resources/Harper/harper-cli-aarch64-apple-darwin.tar.gz","Resources/Placeholder Music/calm.m4a","Resources/Typing Sounds/typewriter/return-1.wav","Resources/World Art/Still.png"]:
+        path=repo/rel;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b"synthetic path fixture")
+    script=repo/"Scripts/build-app.sh";script.parent.mkdir();script.write_bytes((src/"Scripts/build-app.sh").read_bytes())
+    run("git","-C",repo,"add","--",".");run("git","-C",repo,"-c","commit.gpgsign=false","commit","-qm","isolated synthetic fixture")
+    out=repo/"fresh"
+    result=subprocess.run(["zsh",script,"--out-dir",out],capture_output=True)
+    check(result.returncode!=0 and b"fingerprint mismatch" in result.stderr and not list(out.iterdir()),"helper checksum mismatch publishes nothing")
+    (repo/"Resources/Info.plist").write_bytes(b"changed after review")
+    result=subprocess.run(["zsh",script,"--out-dir",out],capture_output=True)
+    check(result.returncode!=0 and b"Commit reviewed" in result.stderr and not list(out.iterdir()),"dirty product inputs cannot masquerade as committed package")
 if len(sys.argv)>1:
     app=Path(sys.argv[1]).resolve();p=plistlib.loads((app/"Contents/Info.plist").read_bytes());head=git("rev-parse","HEAD").decode().strip();tree=git("rev-parse","HEAD^{tree}").decode().strip()
     check(p["HelloWordBuildCommit"]==head and p["HelloWordSourceTree"]==tree,"exact Git commit and tree")
