@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.1 — Local-audio corrective preview (28 December 2026)
+
+- The standalone public-preview distribution contains no bundled audio or music generator. All ten visual worlds and opt-in procedural key effects remain; local music is opt-in and empty/unplayable rooms leave the control off.
+
+- Hardened document identity, authored RTF style preservation on edit, and streaming conflict checks.
+- Single-editor Finder open routing, active-world-only resource loading, and bounded word-count runtime.
+- Exact-source packaging (`Scripts/build-app.sh`) with verified Harper SHA-256 and validated advisory update notices (no implicit install or Gatekeeper bypass).
+
+## Private corrective QA — 27 December 2026
+
+- Native synthetic document, lifecycle and resource ownership acceptance; previous public 0.5 build intentionally unchanged.
+- Exact-source private packaging and validated advisory update notices; no implicit install or public release.
+
 ## Private test refinement
 
 - Rebuilt Midnight Library as a luminous, inhabitable circular reading room and retuned its typography and controls for the pale honey background.

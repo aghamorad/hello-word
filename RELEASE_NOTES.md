@@ -20,8 +20,8 @@ This first public preview is for Apple-silicon Macs:
 
 Download the **Apple Silicon** archive for an M-series Mac, open it, and move the app to Applications.
 
-The build is ad-hoc signed but not yet Apple-notarized. If macOS blocks the first launch, Control-click **Hello, Word.app**, choose **Open**, and confirm once. It requires macOS 13 or later.
+The build is ad-hoc signed but not yet Apple-notarized. Do not weaken Gatekeeper settings; inspect and build the source locally if the downloaded development build is blocked. It requires macOS 13 or later.
 
 The app has no login or analytics and does not upload writing. Harper runs locally. Please read the README for the full tour, known limitations, music-replacement folders and source map.
 
-The ten included ambient tracks are placeholders. Each world has a folder button that opens its exact music folder in Finder; add an audio file you own or are permitted to use, and the first supported file alphabetically will replace the bundled loop. The README explains the formats, paths and folder names without requiring anyone to dig through the app bundle.
+This local-audio development preview (0.5.1 build 7) retains all ten writing worlds, text/RTF editing, local correction, footnotes and reading-room design. Music and short procedural typing effects start off. No ambient recordings or recorded typing samples are included; add a permitted local audio file in a world's folder and deliberately switch music on. Missing or unplayable tracks leave the world silent. Earlier installed copies and their assets are unchanged.

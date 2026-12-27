@@ -29,9 +29,10 @@ final class FocusTextView: NSTextView {
         }
 
         if !event.isARepeat { onTypingKey?(key) }
+        let composing = hasMarkedText()
         super.keyDown(with: event)
 
-        if key == .space || key == .returnKey {
+        if !composing, !hasMarkedText(), key == .space || key == .returnKey {
             applyLocalCorrectionBeforeCursor()
         }
     }
@@ -41,7 +42,7 @@ final class FocusTextView: NSTextView {
         let cursor = selectedRange().location
         guard cursor > 1 else { return }
 
-        let source = string as NSString
+        guard let source = textStorage?.mutableString, cursor <= source.length else { return }
         var end = cursor - 1
         let whitespace = CharacterSet.whitespacesAndNewlines
         while end > 0 {

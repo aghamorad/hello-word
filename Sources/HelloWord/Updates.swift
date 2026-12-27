@@ -1,142 +1,141 @@
 import AppKit
 
-/// Is this a stale cut of Hello, Word?
-///
-/// One question to GitHub when the writing room first appears: what is the
-/// newest release? If it is newer than the version this build was cut at, the
-/// version stamp at the end of the control strip turns amber and says so.
-///
-/// Nothing else happens. No window opens on its own, nothing is downloaded, and
-/// nothing is installed. This room exists to get out of the way, so a notice
-/// that interrupted a sentence would be worse than the stale build it warned
-/// about — the answer only ever decorates a corner the writer is already
-/// looking at.
-///
-/// Failure is the ordinary case, not the exception: no network, a firewall, or
-/// GitHub throttled to a crawl all land on `.unknown`, and the app carries on
-/// exactly as it did before. There is deliberately no error a writer can see.
-/// "We could not check" is our problem, not theirs.
-///
-/// The build's version is read from the bundle, which is the number
-/// `Scripts/build-app.sh` ships. The checker never guesses it: a build that
-/// cannot say what version it is says nothing at all rather than calling itself
-/// out of date.
-@MainActor
-final class UpdateChecker {
-    enum State: Equatable {
-        case idle, checking, current, stale, unknown
+// Advisory only: never download, install, replace, or quit for an update.
+struct ReleaseNotice: Decodable, Equatable {
+    let tag_name: String
+    let html_url: String
+    let draft: Bool
+    let prerelease: Bool
+
+    static let api = URL(string: "https://api.github.com/repos/aghamorad/hello-word/releases/latest")!
+    static let pagePrefix = "https://github.com/aghamorad/hello-word/releases/tag/"
+
+    static func numbers(_ value: String) -> [Int]? {
+        let bytes = value.utf8
+        guard !bytes.isEmpty, bytes.count <= 40 else { return nil }
+        let bare = (value.hasPrefix("v") || value.hasPrefix("V")) ? value.dropFirst() : value[...]
+        let parts = bare.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(parts.count) else { return nil }
+        var result: [Int] = []
+        for part in parts {
+            guard !part.isEmpty, part.utf8.count <= 9,
+                  part.count == 1 || part.first != "0",
+                  part.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(part) else { return nil }
+            result.append(n)
+        }
+        return result
     }
 
+    var verified: (String, URL)? {
+        guard !draft, !prerelease, Self.numbers(tag_name) != nil,
+              html_url == Self.pagePrefix + tag_name, let link = URL(string: Self.pagePrefix + tag_name) else { return nil }
+        let bare = (tag_name.hasPrefix("v") || tag_name.hasPrefix("V")) ? String(tag_name.dropFirst()) : tag_name
+        return (bare, link)
+    }
+}
+
+// One ephemeral request, no redirect, no shared cookies/cache/credential store.
+// A release response is metadata, not an asset download. Limit actual received
+// bytes as well as a declared length, including chunked/dishonest responses.
+final class ReleaseHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let limit = 1_048_576
+    private var data = Data()
+    private var failure: Error?
+    private var completion: ((Result<ReleaseNotice, Error>) -> Void)?
+
+    static func fetch(configuration: URLSessionConfiguration = .ephemeral) async throws -> ReleaseNotice {
+        let c = configuration
+        c.urlCache = nil; c.httpCookieStorage = nil; c.urlCredentialStorage = nil
+        c.httpShouldSetCookies = false; c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 9; c.timeoutIntervalForResource = 10
+        let delegate = ReleaseHTTP()
+        return try await withCheckedThrowingContinuation { continuation in
+            delegate.completion = { continuation.resume(with: $0) }
+            // URLSession invokes delegate callbacks on its private serial queue.
+            let session = URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
+            var request = URLRequest(url: ReleaseNotice.api)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, http.url == ReleaseNotice.api, http.statusCode == 200,
+              response.expectedContentLength <= Int64(Self.limit) else {
+            failure = URLError(.badServerResponse); completionHandler(.cancel); return
+        }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard failure == nil else { return }
+        guard chunk.count <= Self.limit - data.count else {
+            failure = URLError(.dataLengthExceedsMaximum); dataTask.cancel(); return
+        }
+        data.append(chunk)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { completion = nil; session.finishTasksAndInvalidate() }
+        if let error = failure ?? error { completion?(.failure(error)); return }
+        completion?(Result { try JSONDecoder().decode(ReleaseNotice.self, from: data) })
+    }
+}
+
+@MainActor
+final class UpdateChecker {
+    enum State: Equatable { case idle, checking, current, stale, unknown }
     static let repository = "aghamorad/hello-word"
-    private static let api = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
-    private static let releases = URL(string: "https://github.com/\(repository)/releases/latest")!
-
-    /// GitHub answers, or it does not; a throttled connection can leave the
-    /// request open for minutes. Nothing is waiting on the answer, so cut it
-    /// loose and call that "unknown" rather than letting a check sit in flight.
-    private static let timeout: TimeInterval = 9
-
     private(set) var state: State = .idle
     private(set) var latest: String?
     private(set) var releaseURL: URL?
-
-    /// Called on the main thread whenever the answer changes.
     var onChange: (() -> Void)?
-
-    private var inFlight: Task<Void, Never>?
-
-    /// The version this build was cut at, or nil when there is no bundle to ask.
-    var version: String? {
-        guard let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    private let load: () async throws -> ReleaseNotice
+    private let opener: (URL) -> Void
+    let version: String?
+    init(version: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+         load: @escaping () async throws -> ReleaseNotice = { try await ReleaseHTTP.fetch() },
+         opener: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        self.version = version.flatMap { ReleaseNotice.numbers($0) == nil ? nil : $0 }
+        self.load = load; self.opener = opener
     }
-
     var hasUpdate: Bool { state == .stale }
-
-    /// The line at the end of the control strip. Before the check answers it is
-    /// the plain version stamp; it only ever becomes a notice once it knows
-    /// something.
     var stamp: String {
         guard let version else { return "HELLO, WORD" }
         if let latest, hasUpdate { return "v\(latest) IS OUT" }
         return "v\(version)"
     }
-
     func check() {
-        guard inFlight == nil else { return }
-
-        // Without a version of our own there is nothing honest to compare, so
-        // the check is skipped rather than run and misread.
-        guard let version else {
-            state = .unknown
-            publish()
-            return
-        }
-
-        state = .checking
-        publish()
-
-        inFlight = Task { [weak self] in
-            guard let self else { return }
-            defer { inFlight = nil }
+        guard state != .checking else { return }
+        latest = nil; releaseURL = nil
+        guard let version else { state = .unknown; onChange?(); return }
+        state = .checking; onChange?()
+        let fetch = load
+        Task { [weak self] in
             do {
-                var request = URLRequest(url: Self.api, timeoutInterval: Self.timeout)
-                // The API's own media type: it is the documented way to ask, and
-                // it keeps the response on the versioned shape.
-                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.cachePolicy = .reloadIgnoringLocalCacheData
-
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                    throw URLError(.badServerResponse)
-                }
-                guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tag = object["tag_name"] as? String else {
-                    throw URLError(.cannotParseResponse)
-                }
-
-                // The tag arrives dressed as `v0.5`, and every string that shows
-                // it writes its own `v` in front. Keep the number here so the
-                // copy owns the prefix and the two cannot double up.
-                let released = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-                latest = released
-                if let html = object["html_url"] as? String, let url = URL(string: html) {
-                    releaseURL = url
-                }
-                state = Self.isNewer(released, than: version) ? .stale : .current
-            } catch {
-                // Deliberately quiet. The writer was not doing anything wrong and
-                // the room still works; a failure notice would be noise.
-                state = .unknown
-            }
-            publish()
+                guard let (number, url) = try await fetch().verified else { throw URLError(.cannotParseResponse) }
+                guard let self else { return }
+                self.latest = number; self.releaseURL = url
+                self.state = Self.isNewer(number, than: version) ? .stale : .current
+            } catch { self?.state = .unknown }
+            self?.onChange?()
         }
     }
-
     func openRelease() {
-        NSWorkspace.shared.open(releaseURL ?? Self.releases)
+        guard hasUpdate, let url = releaseURL else { return }
+        opener(url)
     }
-
-    private func publish() {
-        onChange?()
-    }
-
-    /// `0.5` and `v0.5` are the same number, and a tag carrying more parts than
-    /// we expect compares on the parts it has rather than throwing.
     static func isNewer(_ candidate: String, than current: String) -> Bool {
-        let a = parts(candidate), b = parts(current)
-        for index in 0..<max(a.count, b.count) {
-            let x = index < a.count ? a[index] : 0
-            let y = index < b.count ? b[index] : 0
+        guard let a = ReleaseNotice.numbers(candidate), let b = ReleaseNotice.numbers(current) else { return false }
+        for i in 0..<max(a.count,b.count) {
+            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
             if x != y { return x > y }
         }
         return false
-    }
-
-    private static func parts(_ value: String) -> [Int] {
-        let bare = value.hasPrefix("v") || value.hasPrefix("V") ? String(value.dropFirst()) : value
-        return bare.split(separator: ".").map { Int($0.prefix(while: \.isNumber)) ?? 0 }
     }
 }
 
@@ -271,11 +270,11 @@ final class UpdateCardController: NSViewController {
         case .checking:
             return "Asking GitHub which release is newest…"
         case .current:
-            return "Newest cut. You already have it — whatever is wrong is not our bug."
+            return "You’re running the latest release or a newer build."
         case .stale:
             return "A newer release is out — v\(updates.latest ?? ""). You are running v\(updates.version ?? "unknown")."
         case .unknown:
-            return "Could not reach GitHub. The room works the same either way, and releases are listed on the project page."
+            return "Could not verify the latest release. You can keep writing and try again later."
         }
     }
 

@@ -36,6 +36,12 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     private var currentTheme: WritingTheme = .theme(.calm)
     private var currentURL: URL?
+    private var documentFile: EditorDocumentIO?
+    private var editRevision = UUID()
+    private var autosaveRunning = false
+    private let wordCounter = EditorWordCount()
+    private static let importedStyle = NSAttributedString.Key("HelloWordImportedStyle")
+    private static let manualDirection = NSAttributedString.Key("HelloWordManualDirection")
     private var isDirty = false
     private var autosaveWork: DispatchWorkItem?
     private var hideHUDWork: DispatchWorkItem?
@@ -66,7 +72,11 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         return CGFloat(defaults.double(forKey: "liquidGlassAmount"))
     }()
 
-    init() {
+    // Tests inject native modal decisions without opening a window. Production
+    // uses the same save/close path with the standard AppKit alert.
+    private let presentAlert: (NSAlert) -> NSApplication.ModalResponse
+    init(presentAlert: @escaping (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }) {
+        self.presentAlert = presentAlert
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
         storage.addLayoutManager(layout)
@@ -530,7 +540,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         let typing = eraItem("Typing Sounds", action: #selector(toggleTypingSounds(_:)), target: self)
         typing.state = typingAudio.isEnabled ? .on : .off
         menu.addItem(typing)
-        let music = eraItem("Loop Music", action: #selector(toggleMusic(_:)), target: self)
+        let music = eraItem("Loop Local Music", action: #selector(toggleMusic(_:)), target: self)
         music.state = musicLibrary.isEnabled ? .on : .off
         menu.addItem(music)
         menu.addItem(.separator())
@@ -658,9 +668,10 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         if restyleText, let storage = textView.textStorage, storage.length > 0 {
             let range = NSRange(location: 0, length: storage.length)
             storage.removeAttribute(.shadow, range: range)
+            storage.removeAttribute(Self.importedStyle, range: range)
             storage.addAttributes(attributes, range: range)
         }
-        applyLanguageStylingToDocument()
+        if restyleText { applyLanguageStylingToDocument() }
 
         styleEditorSurface()
         styleHUDForTheme()
@@ -795,17 +806,19 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     func textDidChange(_ notification: Notification) {
         guard !suppressChangeTracking, !isApplyingLanguageStyle else { return }
+        guard !textView.hasMarkedText() else {
+            editRevision = UUID(); isDirty = true
+            autosaveWork?.cancel(); invalidateHarper(); updateWindowTitle(); return
+        }
         applyLanguageStylingAroundCursor()
-        isDirty = true
+        markDocumentChanged()
         updateWordCount()
         updateWindowTitle()
-        scheduleAutosave()
         scheduleHarperCheck()
     }
 
     private func applyLanguageStylingAroundCursor() {
-        let document = textView.string as NSString
-        guard document.length > 0 else { return }
+        guard let document = textView.textStorage?.mutableString, document.length > 0 else { return }
         let cursor = min(textView.selectedRange().location, document.length)
         let paragraphRange = document.paragraphRange(for: NSRange(location: cursor, length: 0))
         applyLanguageStyling(to: paragraphRange)
@@ -813,7 +826,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     private func applyLanguageStylingToDocument() {
         guard let storage = textView.textStorage, storage.length > 0 else { return }
-        let document = storage.string as NSString
+        let document = storage.mutableString
         var location = 0
         while location < document.length {
             let paragraphRange = document.paragraphRange(for: NSRange(location: location, length: 0))
@@ -830,13 +843,26 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
               NSMaxRange(paragraphRange) <= storage.length,
               paragraphRange.length > 0 else { return }
 
+        // A text edit must not implicitly replace authored RTF alignment, line
+        // spacing, font weight, or explicit writing direction with the room's.
+        if storage.attribute(Self.importedStyle, at: paragraphRange.location, effectiveRange: nil) != nil { return }
+
         let paragraphText = (storage.string as NSString).substring(with: paragraphRange)
-        guard let direction = strongWritingDirection(in: paragraphText) else { return }
+        let explicit =
+            storage.attribute(Self.manualDirection, at: paragraphRange.location, effectiveRange: nil)
+            as? NSNumber
+        guard
+            let direction = explicit.flatMap({ NSWritingDirection(rawValue: $0.intValue) })
+                ?? strongWritingDirection(in: paragraphText)
+        else { return }
 
         isApplyingLanguageStyle = true
         storage.beginEditing()
 
-        let existing = storage.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
+        let existing =
+            storage.attribute(
+                .paragraphStyle, at: min(paragraphRange.location, storage.length - 1), effectiveRange: nil)
+            as? NSParagraphStyle
         let paragraph = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
         paragraph.lineSpacing = currentTheme.lineSpacing
         paragraph.paragraphSpacing = currentTheme.lineSpacing * 0.25
@@ -900,8 +926,11 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     }
 
     private func updateWordCount() {
-        let words = textView.string.split { $0.isWhitespace || $0.isNewline }.count
-        countLabel.stringValue = "\(words) \(words == 1 ? "word" : "words")"
+        wordCounter.schedule(
+            snapshot: { [weak self] in self?.textView.string ?? "" },
+            deliver: { [weak self] n in
+                self?.countLabel.stringValue = "\(n) \(n == 1 ? "word" : "words")"
+            })
     }
 
     private func updateWindowTitle() {
@@ -909,21 +938,47 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         view.window?.title = (isDirty ? "• " : "") + base + " — Hello, Word"
     }
 
-    private func scheduleAutosave() {
-        autosaveWork?.cancel()
-        guard currentURL != nil else { return }
-        let work = DispatchWorkItem { [weak self] in _ = self?.writeCurrentDocument() }
-        autosaveWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    private func markDocumentChanged() {
+        isDirty = true; editRevision = UUID(); scheduleAutosave()
     }
 
-    private func scheduleHarperCheck() {
-        harperWork?.cancel()
-        guard correctionEngine.mode == .wonderwriter, !isApplyingHarper, harper.isAvailable else { return }
-        let requestID = UUID()
-        harperRequestID = requestID
+    private func scheduleAutosave() {
+        autosaveWork?.cancel()
+        guard let file = documentFile, !autosaveRunning else { return }
+        let revision = editRevision
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.harperRequestID == requestID else { return }
+            guard let self, self.documentFile === file, self.editRevision == revision, self.isDirty,
+                !self.textView.hasMarkedText()
+            else { return }
+            do {
+                let bytes = try self.contents(for: file.url)
+                self.autosaveRunning = true
+                file.autosave(bytes) { [weak self] result in
+                    guard let self, self.documentFile === file else { return }
+                    self.autosaveRunning = false
+                    guard self.editRevision == revision else { self.scheduleAutosave(); return }
+                    switch result {
+                    case .success: self.isDirty = false; self.updateWindowTitle()
+                    case .failure:
+                        self.showTransientStatus("Autosave failed. Your edits are here; use Save As.")
+                    }
+                }
+            } catch { self.showTransientStatus("Autosave failed. Your edits are here; use Save As.") }
+        }
+        autosaveWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    private func invalidateHarper() {
+        harperWork?.cancel(); harperRequestID = UUID(); harper.cancel()
+    }
+    private func scheduleHarperCheck() {
+        invalidateHarper()
+        guard correctionEngine.mode == .wonderwriter, !textView.hasMarkedText(), !isApplyingHarper,
+            harper.isAvailable
+        else { return }
+        let requestID = harperRequestID
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.harperRequestID == requestID, !self.textView.hasMarkedText() else { return }
             self.runHarperCheck(requestID: requestID)
         }
         harperWork = work
@@ -931,14 +986,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     }
 
     private func runHarperCheck(requestID: UUID) {
-        let document = textView.string as NSString
-        guard document.length > 0 else { return }
+        guard let document = textView.textStorage?.mutableString, document.length > 0 else { return }
         let cursor = min(textView.selectedRange().location, document.length)
-        let probe = NSRange(location: max(0, cursor - 1), length: 0)
-        var paragraphRange = document.paragraphRange(for: probe)
-        if paragraphRange.length > 1_200 {
-            paragraphRange = NSRange(location: NSMaxRange(paragraphRange) - 1_200, length: 1_200)
-        }
+        guard let paragraphRange = Self.correctionRange(in: document, cursor: cursor) else { return }
         let original = document.substring(with: paragraphRange)
         guard original.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count >= 3 else { return }
         let arabicCount = original.unicodeScalars.reduce(into: 0) { count, scalar in
@@ -955,38 +1005,60 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         }
     }
 
-    private func applyHarper(_ corrections: [HarperCorrection], to original: String, documentRange: NSRange) {
-        let currentDocument = textView.string as NSString
-        guard NSMaxRange(documentRange) <= currentDocument.length,
-              currentDocument.substring(with: documentRange) == original else { return }
-
-        let corrected = NSMutableString(string: original)
-        var applied = 0
-        for correction in corrections.sorted(by: { $0.characterRange.lowerBound > $1.characterRange.lowerBound }) {
-            guard let range = utf16Range(for: correction.characterRange, in: original),
-                  NSMaxRange(range) <= corrected.length else { continue }
-            corrected.replaceCharacters(in: range, with: correction.replacement)
-            applied += 1
-        }
-        guard applied > 0, corrected as String != original else { return }
-
-        isApplyingHarper = true
-        if textView.shouldChangeText(in: documentRange, replacementString: corrected as String) {
-            textView.textStorage?.replaceCharacters(in: documentRange, with: corrected as String)
-            textView.didChangeText()
-        }
-        isApplyingHarper = false
-        showTransientStatus("Hello, Word corrected \(applied) contextual \(applied == 1 ? "detail" : "details")")
+    /// The helper sees the edited paragraph around the insertion point, never
+    /// an unrelated tail or a fragment of a surrogate/combining sequence.
+    static func correctionRange(in text: NSString, cursor: Int) -> NSRange? {
+        guard cursor >= 0, cursor <= text.length, text.length > 0 else { return nil }
+        let paragraph = text.paragraphRange(for: NSRange(location: cursor, length: 0))
+        guard paragraph.length > 0 else { return nil }
+        let budget = 1_200
+        if paragraph.length <= budget { return paragraph }
+        let end = NSMaxRange(paragraph)
+        let start = min(max(paragraph.location, cursor - budget / 2), end - budget)
+        let slice = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: budget))
+        guard slice.length <= budget + 32, NSIntersectionRange(slice, paragraph) == slice else { return nil }
+        return slice
     }
 
-    private func utf16Range(for characterRange: Range<Int>, in text: String) -> NSRange? {
-        guard characterRange.lowerBound >= 0,
-              characterRange.upperBound <= text.count,
-              let start = text.index(text.startIndex, offsetBy: characterRange.lowerBound, limitedBy: text.endIndex),
-              let end = text.index(text.startIndex, offsetBy: characterRange.upperBound, limitedBy: text.endIndex) else {
-            return nil
+    private func applyHarper(_ corrections: [HarperCorrection], to original: String, documentRange: NSRange) {
+        guard correctionEngine.mode == .wonderwriter, !textView.hasMarkedText(),
+            let storage = textView.textStorage, NSMaxRange(documentRange) <= storage.length,
+            storage.mutableString.substring(with: documentRange).utf8.elementsEqual(original.utf8)
+        else { return }
+        let sorted = corrections.sorted { $0.characterRange.lowerBound > $1.characterRange.lowerBound }
+        var right = original.unicodeScalars.count, changes = [(NSRange, String)]()
+        for c in sorted {
+            guard c.characterRange.upperBound <= right,
+                let local = utf16Range(for: c.characterRange, in: original),
+                (original as NSString).substring(with: local).utf8.elementsEqual(c.matchedText.utf8)
+            else { return }
+            let target = NSRange(location: documentRange.location + local.location, length: local.length)
+            // Do not change linked text (footnotes, URLs) or overwrite rich-style boundaries.
+            var effective = NSRange()
+            let attrs = storage.attributes(at: target.location, longestEffectiveRange: &effective, in: target)
+            guard attrs[.link] == nil, effective == target else { continue }
+            changes.append((target, c.replacement)); right = c.characterRange.lowerBound
         }
-        return NSRange(start..<end, in: text)
+        guard !changes.isEmpty else { return }
+        isApplyingHarper = true; defer { isApplyingHarper = false }
+        var applied = 0
+        for (r, value) in changes where textView.shouldChangeText(in: r, replacementString: value) {
+            storage.replaceCharacters(in: r, with: value); textView.didChangeText(); applied += 1
+        }
+        if applied > 0 {
+            showTransientStatus(
+                "Hello, Word corrected \(applied) contextual \(applied == 1 ? "detail" : "details")")
+        }
+    }
+
+    private func utf16Range(for offsets: Range<Int>, in text: String) -> NSRange? {
+        let scalars = text.unicodeScalars
+        guard offsets.lowerBound >= 0, !offsets.isEmpty,
+            let a = scalars.index(
+                scalars.startIndex, offsetBy: offsets.lowerBound, limitedBy: scalars.endIndex),
+            let b = scalars.index(a, offsetBy: offsets.count, limitedBy: scalars.endIndex)
+        else { return nil }
+        return NSRange(a..<b, in: text)
     }
 
     private func revealHUD(for duration: TimeInterval = 3.2) {
@@ -1012,6 +1084,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     private func showTransientStatus(_ message: String) {
         statusRestoreWork?.cancel()
+        wordCounter.cancel()
         countLabel.stringValue = message
         revealHUD(for: 3.3)
         let work = DispatchWorkItem { [weak self] in self?.updateWordCount() }
@@ -1057,7 +1130,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     @objc private func themePopupChanged(_ sender: NSPopUpButton) {
         let index = max(0, sender.indexOfSelectedItem)
         applyTheme(ThemeID.allCases[index], restyleText: true)
-        isDirty = true
+        markDocumentChanged()
         updateWindowTitle()
         view.window?.makeFirstResponder(textView)
     }
@@ -1065,7 +1138,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     @objc func setThemeFromMenu(_ sender: NSMenuItem) {
         guard ThemeID.allCases.indices.contains(sender.tag) else { return }
         applyTheme(ThemeID.allCases[sender.tag], restyleText: true)
-        isDirty = true
+        markDocumentChanged()
         updateWindowTitle()
         view.window?.makeFirstResponder(textView)
     }
@@ -1100,23 +1173,22 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     }
 
     @objc func toggleMusic(_ sender: Any?) {
-        musicLibrary.isEnabled.toggle()
-        syncButtonStates()
-        let message: String
-        if !musicLibrary.isEnabled {
-            message = "Music off"
-        } else if let track = musicLibrary.currentTrackName {
-            message = "Playing \(track)"
-        } else {
-            message = "No music here yet — use the folder button"
+        let enabling = !musicLibrary.isEnabled
+        musicLibrary.onPlaybackResult = { [weak self] track in
+            self?.syncButtonStates()
+            self?.showTransientStatus(track.map { "Playing \($0)" } ?? "Music off — add a playable file to this world’s folder")
         }
-        showTransientStatus(message)
+        musicLibrary.isEnabled = enabling
+        syncButtonStates()
+        showTransientStatus(enabling ? "Loading local music…" : "Music off")
         view.window?.makeFirstResponder(textView)
     }
 
     @objc func openMusicFolder(_ sender: Any?) {
-        musicLibrary.openCurrentThemeFolder()
-        showTransientStatus("Opened \(currentTheme.name) music folder")
+        let name = currentTheme.name
+        musicLibrary.openCurrentThemeFolder { [weak self] opened in
+            self?.showTransientStatus(opened ? "Opened \(name) music folder" : "Could not open \(name) music folder")
+        }
     }
 
     @objc func showFontPanel(_ sender: Any?) {
@@ -1147,9 +1219,9 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
             let range = selection.length > 0 ? selection : NSRange(location: 0, length: storage.length)
             storage.addAttribute(.font, value: font, range: range)
         }
-        textView.font = font
+        if textView.selectedRange().length == 0 { textView.font = font }
         textView.typingAttributes[.font] = font
-        isDirty = true
+        markDocumentChanged()
         updateWindowTitle()
         showTransientStatus(font.familyName ?? font.fontName)
     }
@@ -1172,6 +1244,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
             let paragraph = (textView.defaultParagraphStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             paragraph.baseWritingDirection = direction
             paragraph.alignment = direction == .rightToLeft ? .right : .left
+            textView.typingAttributes[Self.manualDirection] = direction.rawValue
             textView.typingAttributes[.paragraphStyle] = paragraph
             if direction == .rightToLeft {
                 let size = (textView.typingAttributes[.font] as? NSFont)?.pointSize ?? currentTheme.defaultFontSize
@@ -1180,12 +1253,18 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
             return
         }
         let paragraphRange = (storage.string as NSString).paragraphRange(for: textView.selectedRange())
-        let existing = storage.attribute(.paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
+        let existing =
+            storage.attribute(
+                .paragraphStyle, at: min(paragraphRange.location, storage.length - 1), effectiveRange: nil)
+            as? NSParagraphStyle
         let paragraph = (existing?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
         paragraph.baseWritingDirection = direction
         paragraph.alignment = direction == .rightToLeft ? .right : .left
-        storage.addAttribute(.paragraphStyle, value: paragraph, range: paragraphRange)
+        storage.addAttributes(
+            [.paragraphStyle: paragraph, Self.manualDirection: direction.rawValue], range: paragraphRange)
+        textView.typingAttributes[Self.manualDirection] = direction.rawValue
         textView.typingAttributes[.paragraphStyle] = paragraph
+        markDocumentChanged(); updateWindowTitle()
         view.window?.makeFirstResponder(textView)
     }
 
@@ -1194,6 +1273,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         let sourceLocation = min(NSMaxRange(textView.selectedRange()), storage.length)
         let isPersianFootnote = isRightToLeftParagraph(at: sourceLocation, in: storage)
         let number = nextFootnoteNumber(in: storage)
+        guard number > 0 else { showTransientStatus("Cannot add another footnote number."); return }
         let displayNumber = isPersianFootnote ? persianDigits(for: number) : "\(number)"
         let sourceURL = URL(string: "helloword-footnote://note/\(number)")!
         let noteURL = URL(string: "helloword-footnote://source/\(number)")!
@@ -1280,7 +1360,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     private func isRightToLeftParagraph(at location: Int, in storage: NSTextStorage) -> Bool {
         if storage.length > 0 {
-            let document = storage.string as NSString
+            let document = storage.mutableString
             let paragraphRange = document.paragraphRange(for: NSRange(location: min(location, document.length), length: 0))
             let paragraphText = document.substring(with: paragraphRange)
             if let direction = strongWritingDirection(in: paragraphText) {
@@ -1312,7 +1392,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
                 highest = max(highest, number)
             }
         }
-        if highest > 0 { return highest + 1 }
+        if highest > 0 { return highest == Int.max ? 0 : highest + 1 }
 
         let text = storage.string
         guard let expression = try? NSRegularExpression(pattern: #"(?m)^\[([0-9۰-۹٠-٩]+)\]"#) else { return 1 }
@@ -1321,7 +1401,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
             let digits = (text as NSString).substring(with: match.range(at: 1))
             highest = max(highest, westernNumber(from: digits) ?? 0)
         }
-        return highest + 1
+        return highest == Int.max ? 0 : highest + 1
     }
 
     private func persianDigits(for number: Int) -> String {
@@ -1460,7 +1540,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         }
         textView.font = font
         textView.typingAttributes[.font] = font
-        isDirty = true
+        markDocumentChanged()
         updateWindowTitle()
         showTransientStatus("Type size \(Int(size))")
         view.window?.makeFirstResponder(textView)
@@ -1476,6 +1556,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
 
     @objc func newDocument(_ sender: Any?) {
         guard confirmProceedPastUnsavedChanges() else { return }
+        resetDocumentWork()
         suppressChangeTracking = true
         textView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         suppressChangeTracking = false
@@ -1487,37 +1568,54 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         view.window?.makeFirstResponder(textView)
     }
 
+    private func resetDocumentWork() {
+        autosaveWork?.cancel(); autosaveRunning = false; editRevision = UUID()
+        invalidateHarper(); wordCounter.cancel(); documentFile?.invalidate(); documentFile = nil
+        textView.breakUndoCoalescing(); textView.undoManager?.removeAllActions()
+    }
+
     @objc func openDocument(_ sender: Any?) {
-        guard confirmProceedPastUnsavedChanges() else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText, .rtf]
-        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.plainText, .rtf]; panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        _ = openDocument(at: url)
+    }
+
+    @discardableResult func openDocument(at url: URL) -> Bool {
+        _ = view  // initialize the editor before an early Finder-open replaces its storage
+        guard url.isFileURL else { return false }
         do {
-            suppressChangeTracking = true
-            if url.pathExtension.lowercased() == "rtf" {
-                let attributed = try NSAttributedString(
-                    url: url,
-                    options: [.documentType: NSAttributedString.DocumentType.rtf],
-                    documentAttributes: nil
-                )
-                textView.textStorage?.setAttributedString(attributed)
+            let (file, data) = try EditorDocumentIO.open(url: url)
+            let rich = url.pathExtension.lowercased() == "rtf"
+            let imported: NSAttributedString
+            if rich {
+                imported = try NSAttributedString(
+                    data: data, options: [.documentType: NSAttributedString.DocumentType.rtf],
+                    documentAttributes: nil)
             } else {
-                textView.string = try String(contentsOf: url, encoding: .utf8)
+                guard let plain = String(data: data, encoding: .utf8) else {
+                    throw CocoaError(.fileReadInapplicableStringEncoding)
+                }
+                imported = NSAttributedString(string: plain)
+            }
+            let wasDirty = isDirty
+            guard confirmProceedPastUnsavedChanges() else { return false }
+            // Choosing Save when Finder reopens the current file must not
+            // replace the freshly saved text with our pre-dialog snapshot.
+            if wasDirty && !isDirty && currentURL == url { return true }
+            resetDocumentWork(); suppressChangeTracking = true
+            textView.textStorage?.setAttributedString(imported)
+            // Preserve authored typography, paragraph direction and links in an RTF.
+            if rich {
+                textView.textStorage?.addAttribute(Self.importedStyle, value: true,
+                    range: NSRange(location: 0, length: imported.length))
+            } else {
                 applyTheme(currentTheme.id, restyleText: true)
             }
-            applyLanguageStylingToDocument()
-            suppressChangeTracking = false
-            currentURL = url
-            isDirty = false
-            updateWordCount()
-            updateWindowTitle()
-            view.window?.makeFirstResponder(textView)
-        } catch {
-            suppressChangeTracking = false
-            presentError(title: "Couldn’t open that document", error: error)
-        }
+            suppressChangeTracking = false; currentURL = url; documentFile = file; isDirty = false
+            updateWordCount(); updateWindowTitle(); view.window?.makeFirstResponder(textView); return true
+        } catch { presentError(title: "Couldn’t open that document", error: error); return false }
     }
 
     @objc func saveDocument(_ sender: Any?) {
@@ -1525,33 +1623,37 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     }
 
     @objc @discardableResult func saveDocumentAs(_ sender: Any?) -> Bool {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText, .rtf]
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.plainText, .rtf]
         panel.nameFieldStringValue = currentURL?.lastPathComponent ?? "Untitled.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return false }
-        currentURL = url
-        return writeCurrentDocument()
+        return save(to: url)
     }
 
-    @discardableResult private func writeCurrentDocument() -> Bool {
-        guard let url = currentURL else { return false }
-        do {
-            if url.pathExtension.lowercased() == "rtf" {
-                let range = NSRange(location: 0, length: textView.string.utf16.count)
-                guard let data = textView.rtf(from: range) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                try data.write(to: url, options: .atomic)
-            } else {
-                try textView.string.write(to: url, atomically: true, encoding: .utf8)
-            }
-            isDirty = false
-            updateWindowTitle()
-            return true
-        } catch {
-            presentError(title: "Couldn’t save that document", error: error)
-            return false
+    private func contents(for url: URL) throws -> Data {
+        if url.pathExtension.lowercased() == "rtf" {
+            guard let rtf = textView.rtf(from: NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+            else { throw CocoaError(.fileWriteUnknown) }
+            return rtf
         }
+        return Data(textView.string.utf8)
+    }
+    @discardableResult private func writeCurrentDocument() -> Bool {
+        guard let url = currentURL else { return false }; return save(to: url)
+    }
+    private func save(to url: URL) -> Bool {
+        do {
+            let file: EditorDocumentIO
+            if let old = documentFile, old.url == url {
+                file = old
+            } else {
+                file = try EditorDocumentIO(url: url)
+            }
+            try file.write(try contents(for: url))
+            // A failed Save As must not redirect future autosaves to the rejected file.
+            if documentFile !== file { documentFile?.invalidate() }
+            autosaveWork?.cancel(); editRevision = UUID(); autosaveRunning = false
+            currentURL = url; documentFile = file; isDirty = false; updateWindowTitle(); return true
+        } catch { presentError(title: "Couldn’t save that document", error: error); return false }
     }
 
     private func confirmProceedPastUnsavedChanges() -> Bool {
@@ -1562,7 +1664,7 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Don’t Save")
-        switch alert.runModal() {
+        switch presentAlert(alert) {
         case .alertFirstButtonReturn:
             return currentURL == nil ? saveDocumentAs(nil) : writeCurrentDocument()
         case .alertThirdButtonReturn:
@@ -1575,11 +1677,19 @@ final class MainViewController: NSViewController, NSTextViewDelegate, NSWindowDe
     private func presentError(title: String, error: Error) {
         let alert = NSAlert(error: error)
         alert.messageText = title
-        alert.runModal()
+        _ = presentAlert(alert)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        confirmProceedPastUnsavedChanges()
+        confirmTermination()
+    }
+
+    func confirmTermination() -> Bool {
+        guard confirmProceedPastUnsavedChanges() else { return false }
+        autosaveWork?.cancel(); invalidateHarper(); wordCounter.cancel()
+        // Last-window close followed by application termination must not ask twice.
+        isDirty = false
+        return true
     }
 }
 

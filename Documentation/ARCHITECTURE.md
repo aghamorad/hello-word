@@ -28,7 +28,7 @@ There are two local correction layers:
 - `CorrectionEngine` uses Apple's spelling and grammar services plus a conservative table of common errors.
 - `HarperCorrectionService` invokes the bundled Harper command-line helper after a short pause, parses its JSON suggestions, and applies only a single unambiguous contextual replacement automatically.
 
-Predominantly Persian paragraphs skip the English Harper pass. The helper runs as a local child process and receives only the paragraph being checked.
+Predominantly Persian paragraphs skip the English Harper pass. The helper runs as a local child process and receives only the paragraph being checked. The exact document revision, correction mode and original paragraph gate application; cancelled or superseded replies cannot edit the current buffer. Convert helper scalar offsets to the text system’s UTF-16 ranges, and preserve attributed spans/link anchors when applying a replacement.
 
 ## How footnotes work
 
@@ -40,8 +40,8 @@ The source paragraph decides localization. LTR sources use `Footnotes` and Weste
 
 `TypingAudioController` synthesizes short key events at runtime instead of shipping many audio samples. Return, space and ordinary keys can therefore differ without turning the app into a large sound library.
 
-The ten ambient beds are compact AAC files. `MusicLibrary` first checks the current world's folder under Application Support; when that is empty it falls back to the corresponding bundled track.
+The local-audio preview includes no ambient beds or recorded samples. `MusicLibrary` checks the current world’s user-supplied folder only after explicit enablement, off the UI thread, and disables playback if it cannot prepare and play a regular local file. The revision guard prevents superseded preparations from starting playback. Both effects and music are disabled by default.
 
 ## Document lifecycle
 
-Open and Save use native panels. Plain text and RTF are supported directly. Once a document has a URL, changes are autosaved after a delay. An unnamed document is kept only in memory until the writer explicitly saves it. The application has no network sync or private document database.
+Open and Save use native panels. Plain text and RTF are supported directly. Once a document has a URL, changes are autosaved after a delay by its session-owned serial I/O worker. Explicit save, Save As, Finder open and quit keep the original document identity until a successful operation or confirmed discard. The writer is warned about observed external file changes and the dirty text remains available. Pending work is invalidated on document/mode changes. A paused word-count burst takes one revisioned snapshot and counts off-main. An unnamed document is kept only in memory until the writer explicitly saves it. The application has no network sync or private document database.

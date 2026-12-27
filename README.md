@@ -20,13 +20,13 @@ I really like it. I hope you do too.
 
 ## Download
 
-The simplest route is the newest file on the [Releases](../../releases) page. Download the Apple-silicon archive, open it, and move **Hello, Word.app** into Applications.
+Choose the local-audio preview (v0.5.1-preview.1) on the [Releases](../../releases) page. Download the Apple-silicon archive, open it, and move **Hello, Word.app** into Applications.
 
 | Mac | Download |
 |---|---|
-| Apple silicon — M1, M2, M3, M4 and later | `Hello-Word-v0.5-macOS-Apple-Silicon.zip` |
+| Apple silicon — M1, M2, M3, M4 and later | `Hello-Word-v0.5.1-preview.1-macOS-Apple-Silicon.zip` |
 
-This preview is Apple-silicon only and requires macOS 13 or later. It is ad-hoc signed rather than Apple-notarized, so macOS may ask you to Control-click the app and choose **Open** the first time. The app does not need an account and does not upload your writing.
+This preview is Apple-silicon only and requires macOS 13 or later. Published previews are **ad-hoc signed** development builds rather than Developer ID–signed or Apple-notarized; do not weaken macOS security settings or bypass Gatekeeper. If you prefer a locally built copy, inspect the source repository and build directly with `./Scripts/build-app.sh`. The app does not need an account and does not upload your writing.
 
 ## What we tried to build
 
@@ -35,7 +35,7 @@ Hello, Word is deliberately small in its visible behavior. You open it, choose a
 - **The room is the interface.** There is no permanent white rectangle pretending to be immersion. Every environment occupies the window, and in full screen it occupies the display.
 - **The writing boundary should be felt, not stared at.** A width control lets you move from a narrow column to an almost room-wide field, but it stops at the actual paper or screen in worlds that have one. The boundary disappears when you return to the text.
 - **Controls should belong to their world.** DOS controls look like terminal controls; the 1999 Macintosh room behaves like a complete platinum-era writing machine; the typewriter is paper, platen, wood and metal. The controls fade when they are no longer needed.
-- **Sound should support attention.** Each world has its own keyboard voice and a quiet, seamless ambient bed. Both can be turned off instantly, and the bundled music can be replaced with your own.
+- **Sound should support attention.** Each world has its own keyboard voice and an optional local ambient bed. Both are off by default; you can supply your own local music.
 - **Language is part of the writing surface.** Persian paragraphs automatically become right-to-left, use an appropriate installed Persian font, and can create properly RTL **پانویس** entries with Persian numerals.
 - **Correction should be private and useful.** Contextual English correction runs locally through Harper. Ordinary macOS spelling and grammar remain available underneath it.
 
@@ -66,7 +66,7 @@ The controls appear when the pointer moves and fade when writing resumes.
 - **Font** opens a themed chooser inside the current world, with search, bilingual English/Persian preview and every compatible font installed on the Mac.
 - **A− / A+** changes the writing size without opening a formatting panel.
 - **Typing sounds** and **music** are independent toggles.
-- **Music folder** opens the folder for the current world so its ambient track can be replaced.
+- **Music folder** opens the folder for the current world so you can add or replace a local track.
 - **Correction selector** moves among offline contextual correction, balanced Apple correction, conservative enhanced correction, and completely off.
 - **¹ footnote** inserts a linked reference and moves the cursor to its matching note.
 - **Liquid Glass tint** appears only in the glass world and moves from genuinely clear to more private and tinted.
@@ -100,7 +100,7 @@ RTF preserves superscript and links. Plain text preserves readable numbered mark
 
 ## Sound and music
 
-Every room ships with a three-minute ambient placeholder made to loop quietly. These are sound beds rather than songs: rain and room tone, restrained electrical hum, analog drift, translucent harmonics. They exist so that the music control does something on the first launch; they are emphatically placeholders, and part of the point is that each writer can eventually give these worlds a private soundtrack. There is an astonishing amount of excellent long-form ambient music online—rain rooms, library noise, tape loops, drones, spacecraft hum, old-computer soundscapes—and the app does not try to decide which of it belongs to you.
+Sound starts off in this local-audio preview. All ten rooms retain their visual design and their own short procedural keyboard effects. Their music folders accept recordings you choose to supply locally, but no ambient track or recorded typing sample is shipped in this build. If the current room has no playable local file, music turns itself off and shows where to add one.
 
 Please use recordings you made, purchased, downloaded with permission, or obtained under a license that allows personal use. A streaming webpage is not an audio file; Hello, Word needs the actual downloaded `.mp3`, `.m4a`, `.aac`, `.wav`, `.aif`, `.aiff` or `.caf` file.
 
@@ -110,11 +110,11 @@ Please use recordings you made, purchased, downloaded with permission, or obtain
 2. Click the small **folder** control beside the music button, or choose **Sound → Open This World’s Music Folder…**.
 3. Finder opens the exact folder for that world.
 4. Drag your downloaded ambient audio file into it.
-5. Turn music off and on again—or leave and re-enter the world—to begin the new loop.
+5. Turn on music to begin the new loop.
 
-The first supported audio file alphabetically becomes that world's soundtrack and overrides the bundled placeholder. If you want to keep several alternatives in the folder, rename the one you want active so that it sorts first—for example, `01 My Library at Night.m4a`.
+The first supported audio file alphabetically becomes that world's soundtrack. If you want to keep several alternatives in the folder, rename the one you want active so that it sorts first—for example, `01 My Library at Night.m4a`.
 
-The music belongs to the world rather than to an individual document. A track placed in `library`, for example, will accompany every document you open in Midnight Library until you replace or remove it.
+The music belongs to the world rather than to an individual document. A local track placed in `library`, for example, will accompany every document you open in Midnight Library until you replace or remove it.
 
 Personal music remains outside the signed app bundle, which means it can be changed freely without damaging the app or invalidating its signature. Do not put music inside `Hello, Word.app` itself.
 
@@ -169,30 +169,34 @@ For anyone else who is not a coder—and, honestly, for me when I return to this
 | `Sources/HelloWord/WritingTheme.swift` | Defines each world's colors, fonts, spacing and overall visual identity. |
 | `Sources/HelloWord/FocusTextView.swift` | Keeps the writing surface visually open while retaining native selection, links, spelling and text behavior. |
 | `Sources/HelloWord/TypingAudioController.swift` | Generates the different keyboard, spacebar and Return sounds in real time. |
-| `Sources/HelloWord/MusicLibrary.swift` | Finds bundled ambience and user-supplied music, then loops the right track for the current room. |
+| `Sources/HelloWord/MusicLibrary.swift` | Finds user-supplied local music, then loops the right track for the current room. |
 | `Sources/HelloWord/CorrectionEngine.swift` | Provides the Apple-backed and conservative local correction modes. |
 | `Sources/HelloWord/HarperCorrectionService.swift` | Talks to the bundled Harper helper for private contextual English correction. |
 | `Resources/World Art/` | Contains the original painterly Still, Typewriter, Midnight Library and Hell environments. |
-| `Resources/` | Contains the icon, Info.plist, ambient placeholders, world art and Harper's required license/archive. |
+| `Resources/` | Contains the icon, Info.plist, world art and Harper's required license/archive. |
 | `Scripts/build-app.sh` | Compiles the Swift source, assembles the `.app`, adds resources and applies a local ad-hoc signature. |
-| `Tools/generate_placeholder_music.py` | Recreates the ten original ambient placeholders when NumPy and FFmpeg are available. |
 | `Documentation/ARCHITECTURE.md` | A more technical tour of how actions move through the app. |
 
 ## Building it yourself
 
-You need a Mac, Xcode Command Line Tools and macOS 13 or later.
+You need a Mac, Xcode Command Line Tools and macOS 13 or later. Commit the
+reviewed product sources before packaging, then choose a fresh private output.
+The build refuses an existing candidate and never changes installed apps.
 
 ```bash
-./Scripts/build-app.sh arm64
+./Scripts/build-app.sh arm64 --out-dir /tmp/hello-word-private-build
 ```
 
-The finished application appears at:
+The finished application appears at `/tmp/hello-word-private-build/Hello, Word.app`.
+The build uses Apple's installed frameworks and the verified Harper archive already
+included in Resources; it does not fetch private dependencies or require credentials.
+It stamps the exact reviewed source commit and tree, stages the bundle, verifies
+its ad-hoc signature and publishes it without replacing an earlier candidate.
+No bundled music, typing recordings or music generator is included; existing room art is not regenerated.
 
-```text
-dist/arm64/Hello, Word.app
-```
-
-The build uses only Apple's installed frameworks and the verified Harper archive already included in `Resources/Harper`; it does not fetch private dependencies or require credentials.
+The private QA source is not an update to the earlier public download. The
+existing “check for updates” feature only gives a release notice, never installs
+a new application. It must not be interpreted as signed update/rollback support.
 
 ## What remains unfinished
 
@@ -202,7 +206,7 @@ This is a real working app, but it is also the first public build. A few things 
 - Document support is TXT/Markdown/RTF rather than DOCX, PDF or a proprietary library.
 - Footnotes are practical linked notes, not yet a citation manager or page-layout engine.
 - The correction system is substantially more contextual than native spelling, but it is not Microsoft Word and should not be advertised as infallible.
-- The ambient tracks are original placeholders. They are meant to be replaced, extended and made stranger.
+- This preview ships without audio recordings. Add your own permitted local tracks, or use it in silence.
 
 ## Rights and acknowledgements
 
@@ -210,6 +214,6 @@ The Hello, Word source, icon, original world art and bundled ambient tracks are 
 
 The bundled contextual checker is [Harper](https://github.com/Automattic/harper), distributed under the Apache License 2.0. Its license is preserved in `Resources/Harper/LICENSE.txt` and inside the application bundle.
 
-The Typewriter world uses edited excerpts from recordings by Konrad Gutkowski / Work With Sounds and ramsamba. Their Creative Commons attribution and source links are preserved in `Resources/Typing Sounds/TYPEWRITER_LICENSE.txt` and inside the application bundle.
+Earlier Typewriter builds used edited excerpts from recordings by Konrad Gutkowski / Work With Sounds and ramsamba. Their historical attribution remains in `Resources/Typing Sounds/TYPEWRITER_LICENSE.txt`. Those recordings are not included in this preview; Typewriter uses the existing procedural key effects.
 
 Hello, Word was inspired by the calm and discipline of OmmWriter, but its code, visual worlds, sounds and interface were built independently.
