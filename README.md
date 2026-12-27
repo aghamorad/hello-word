@@ -24,9 +24,9 @@ The simplest route is the newest file on the [Releases](../../releases) page. Do
 
 | Mac | Download |
 |---|---|
-| Apple silicon — M1, M2, M3, M4 and later | `Hello-Word-v0.5-macOS-Apple-Silicon.zip` |
+| Apple silicon — M1, M2, M3, M4 and later | `Hello-Word-v0.5.1-macOS-Apple-Silicon.zip` |
 
-This preview is Apple-silicon only and requires macOS 13 or later. It is ad-hoc signed rather than Apple-notarized, so macOS may ask you to Control-click the app and choose **Open** the first time. The app does not need an account and does not upload your writing.
+This preview is Apple-silicon only and requires macOS 13 or later. Published previews are **ad-hoc signed** development builds rather than Developer ID–signed or Apple-notarized; do not weaken macOS security settings or bypass Gatekeeper. If you prefer a locally built copy, inspect the source repository and build directly with `./Scripts/build-app.sh`. The app does not need an account and does not upload your writing.
 
 ## What we tried to build
 

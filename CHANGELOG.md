@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — Corrective public preview (27 December 2026)
+
+- Hardened document identity, authored RTF style preservation on edit, and streaming conflict checks.
+- Single-editor Finder open routing, active-world-only resource loading, and bounded word-count runtime.
+- Exact-source packaging (`Scripts/build-app.sh`) with verified Harper SHA-256 and validated advisory update notices (no implicit install or Gatekeeper bypass).
+
 ## Private corrective QA — 27 December 2026
 
 - Native synthetic document, lifecycle and resource ownership acceptance; previous public 0.5 build intentionally unchanged.
